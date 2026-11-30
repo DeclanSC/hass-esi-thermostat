@@ -1,4 +1,3 @@
-
 """ESI Thermostat Climate Platform"""
 
 from __future__ import annotations
@@ -43,6 +42,7 @@ _LOGGER = logging.getLogger(__name__)
 
 
 def _normalize_temperature(raw: Any) -> float | None:
+    """Convert a raw API value to Celsius, filtering out placeholder spikes."""
     try:
         val = float(raw)
     except (TypeError, ValueError):
@@ -91,6 +91,10 @@ async def async_setup_entry(
         async_add_entities(entities)
 
 
+# Older HA versions have no native_* properties on ClimateEntity
+_HAS_NATIVE = hasattr(ClimateEntity, "native_current_temperature")
+
+
 class EsiThermostat(CoordinatorEntity[ESIDataUpdateCoordinator], ClimateEntity):
     """ESI Thermostat Entity"""
 
@@ -100,7 +104,10 @@ class EsiThermostat(CoordinatorEntity[ESIDataUpdateCoordinator], ClimateEntity):
         | ClimateEntityFeature.TURN_ON
         | ClimateEntityFeature.TURN_OFF
     )
-    _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
+    if _HAS_NATIVE:
+        _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
+    else:
+        _attr_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_hvac_modes = [HVACMode.HEAT, HVACMode.AUTO, HVACMode.OFF]
     _attr_min_temp = MIN_TEMP
     _attr_max_temp = MAX_TEMP
@@ -198,6 +205,18 @@ class EsiThermostat(CoordinatorEntity[ESIDataUpdateCoordinator], ClimateEntity):
 
         return real_target
 
+    if not _HAS_NATIVE:
+
+        @property
+        def current_temperature(self) -> float | None:
+            """Fallback for older HA versions."""
+            return self.native_current_temperature
+
+        @property
+        def target_temperature(self) -> float | None:
+            """Fallback for older HA versions."""
+            return self.native_target_temperature
+
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
         """Set new target hvac mode with immediate optimistic frontend update."""
         device = self._get_device()
@@ -251,10 +270,6 @@ class EsiThermostat(CoordinatorEntity[ESIDataUpdateCoordinator], ClimateEntity):
                 self._device_id, work_mode, temperature
             )
 
-            # Give the vendor API a moment to settle before pulling fresh
-            # state. Previously this refreshed twice for manual set calls
-            # (once here, once unconditionally below) - one refresh is
-            # enough and halves the API calls on every temperature change.
             await asyncio.sleep(1.5)
             if is_auto_switch:
                 self._optimistic_target_temp = None
